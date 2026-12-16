@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MTG Proxy Studio</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231E4436'/%3E%3Cpath d='M7 7h7v3h-4v4H7zM25 25h-7v-3h4v-4h3z' fill='%23F3F5F1'/%3E%3C/svg%3E">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/projects" title="All projects">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 3h10v4H7v6H3zM29 29H19v-4h6v-6h4z"/></svg>
+    <span>Proxy Studio</span>
+  </a>
+  <div class="topbar-project" id="topbarProject" hidden>
+    <input id="projectName" class="project-name" aria-label="Project name" spellcheck="false">
+    <span class="save-state" id="saveState" aria-live="polite"></span>
+  </div>
+  <nav class="topbar-actions">
+    <a class="btn ghost" href="#/projects" id="navProjects">Projects</a>
+    <button class="btn" id="newProjectTop" type="button">New project</button>
+  </nav>
+</header>
+
+<!-- ======================= Projects view ======================= -->
+<main id="projectsView" class="projects-view" hidden>
+  <div class="projects-head">
+    <h1>Projects</h1>
+    <button class="btn primary" id="newProject" type="button">New project</button>
+  </div>
+  <ul class="project-list" id="projectList"></ul>
+  <p class="empty" id="projectsEmpty" hidden>No projects yet. Start one, paste a decklist, and the art gets picked for you.</p>
+</main>
+
+<!-- ======================= Editor view ======================= -->
+<main id="editorView" class="editor" hidden>
+  <aside class="sheet">
+    <section class="block">
+      <h2>Add cards</h2>
+      <div class="search">
+        <input id="searchInput" type="search" placeholder="Search a card name" autocomplete="off"
+               role="combobox" aria-expanded="false" aria-controls="suggestions" aria-autocomplete="list">
+        <ul id="suggestions" class="suggestions" role="listbox" hidden></ul>
+      </div>
+      <label class="field-label" for="deckText">Or paste a decklist, Archidekt or Moxfield link</label>
+      <textarea id="deckText" rows="7" spellcheck="false" placeholder="4 Lightning Bolt&#10;1 Delver of Secrets&#10;https://moxfield.com/decks/abc123"></textarea>
+      <div class="import-opts">
+        <label class="check"><input type="checkbox" id="optTokens"><span>Include tokens</span></label>
+        <label class="check"><input type="checkbox" id="optMaybe"><span>Include maybeboard</span></label>
+      </div>
+      <button class="btn primary wide" id="addDeck" type="button">Add to project</button>
+      <p class="hint" id="addStatus" aria-live="polite"></p>
+    </section>
+
+    <section class="block">
+      <h2>Print settings</h2>
+      <label class="field-label" for="setTemplate">Cutting template</label>
+      <select id="setTemplate"></select>
+      <a class="small-link" id="templateDownload" href="#" download>Download .studio3 template</a>
+
+      <div class="row2">
+        <div>
+          <label class="field-label" for="setRegistration">Registration</label>
+          <select id="setRegistration">
+            <option value="3">3 marks</option>
+            <option value="4">4 marks</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label" for="setPpi">Print DPI</label>
+          <select id="setPpi">
+            <option value="300">300</option>
+            <option value="600">600</option>
+            <option value="800">800</option>
+          </select>
+        </div>
+      </div>
+
+      <label class="check">
+        <input type="checkbox" id="setUpscale">
+        <span>AI upscale art below print DPI</span>
+      </label>
+      <p class="hint" id="upscaleHint"></p>
+
+      <label class="field-label" for="setBack">Card back</label>
+      <select id="setBack">
+        <option value="mtg">Magic card back</option>
+        <option value="custom">My own image</option>
+        <option value="none">No backs (fronts only)</option>
+      </select>
+      <div id="customBackRow" class="custom-back" hidden>
+        <img id="customBackImg" alt="Custom card back">
+        <label class="btn small">Upload image<input type="file" id="backFile" accept="image/*" hidden></label>
+      </div>
+
+      <details class="advanced">
+        <summary>More options</summary>
+        <label class="field-label" for="setCorners">Extend corners</label>
+        <input id="setCorners" placeholder="e.g. 1mm (leave empty for none)">
+        <label class="field-label" for="setLabel">Page label</label>
+        <input id="setLabel" placeholder="Printed on each page">
+        <label class="field-label" for="setQuality">JPEG quality in PDF</label>
+        <input id="setQuality" type="number" min="50" max="100">
+      </details>
+    </section>
+
+    <section class="block">
+      <h2>PDFs</h2>
+      <div id="jobBox" class="job" hidden>
+        <div class="job-msg" id="jobMsg"></div>
+        <div class="meter"><div id="jobBar"></div></div>
+        <details class="job-log"><summary>Log</summary><pre id="jobLog"></pre></details>
+      </div>
+      <ul id="pdfList" class="pdf-list"></ul>
+      <p class="hint" id="pdfEmpty">Generated PDFs are kept here.</p>
+    </section>
+  </aside>
+
+  <section class="mat" aria-label="Cards">
+    <div class="mat-bar">
+      <div class="counts" id="counts"></div>
+      <div class="filters" role="group" aria-label="Show">
+        <button type="button" class="chip on" data-filter="all">All</button>
+        <button type="button" class="chip" data-filter="review">Needs a look</button>
+      </div>
+      <button class="btn primary" id="generate" type="button">Generate PDF</button>
+    </div>
+    <div class="legend">
+      <span class="key official">Official, high-res</span>
+      <span class="key community">Community art (no high-res official)</span>
+      <span class="key lowres">Low resolution</span>
+      <span class="key manual">Picked by you</span>
+    </div>
+    <ul class="grid" id="grid"></ul>
+    <div class="mat-empty" id="matEmpty">
+      <div class="reg reg-tl"></div><div class="reg reg-br"></div>
+      <p>Search for a card or paste a decklist to lay out your first sheet.</p>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= Art picker ======================= -->
+<dialog id="picker" class="picker">
+  <form method="dialog" class="picker-head">
+    <div>
+      <h2 id="pickerTitle"></h2>
+      <p class="hint" id="pickerSub"></p>
+    </div>
+    <button class="btn ghost" value="close" aria-label="Close">Close</button>
+  </form>
+  <div class="tabs" id="faceTabs" role="tablist"></div>
+  <div class="picker-body" id="pickerBody"></div>
+</dialog>
+
+<div class="toast" id="toast" role="status" hidden></div>
+<script src="app.js" type="module"></script>
+</body>
+</html>

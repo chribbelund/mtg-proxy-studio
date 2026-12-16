@@ -1,0 +1,22 @@
+services:
+  proxy-studio:
+    build: .
+    image: mtg-proxy-studio:latest
+    container_name: mtg-proxy-studio
+    ports:
+      # Local only. To host it, change to "8000:8000" (or put it behind a reverse
+      # proxy) and set APP_PASSWORD below.
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - proxy-data:/data
+    environment:
+      # Upscaling threads; defaults to all CPU cores.
+      # UPSCALE_THREADS: "4"
+      # Set both to require a login (HTTP basic auth) when hosting.
+      # APP_USER: "admin"
+      # APP_PASSWORD: "change-me"
+      PORT: "8000"
+    restart: unless-stopped
+
+volumes:
+  proxy-data:

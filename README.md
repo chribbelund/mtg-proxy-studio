@@ -1,0 +1,108 @@
+# MTG Proxy Studio
+
+A local web app for laying out Magic: The Gathering proxies for Silhouette cutting machines.
+Paste a decklist, an Archidekt link or a Moxfield link, or search for cards. The app picks the art and upscales it.
+
+The PDFs are built by **[silhouette-card-maker](https://github.com/Alan-Cha/silhouette-card-maker) by Alan Cha**.
+This project is only a web front end for it: the page layout, registration marks and the Silhouette Studio
+cutting templates all come from Alan's project. If this is useful to you, go star that repo. See [Credits](#credits).
+
+## Run it
+
+Requires Docker.
+
+```sh
+docker compose up -d --build
+```
+
+Open http://localhost:8000. Projects, PDFs and the image cache are stored in the `proxy-data` Docker volume.
+The first build takes a few minutes, because it converts the upscaling model.
+
+## How the art is chosen
+
+1. **Official art (Scryfall) with a high-res scan.** The app prefers a regular printing from a normal set.
+   It skips The List reprints, Universes Beyond printings, promos and digital-only cards.
+2. If no official printing has a high-res scan, it takes the **community art (MPCFill) with the highest DPI**.
+3. If neither is high-res, it takes the image with the most pixels and marks the card as low resolution.
+
+Each card on the mat has corner marks that show where its art came from:
+white means official, amber means community, red means low-res, and blue means you picked it.
+Use **Needs a look** to see only the amber and red cards. Click a card to open every printing and community version, with the DPI of each.
+
+If you write a printing in the decklist, as in `1 Sol Ring (C21) 263`, or the Archidekt or Moxfield deck sets one,
+the app uses that printing when it has a high-res scan. Otherwise the rules above apply.
+
+## Importing decks
+
+Paste a public or unlisted deck link into the decklist box or the search box. A new project takes the deck's name.
+
+- **Archidekt** (`https://archidekt.com/decks/123456`): a card in a category that is left out of the deck,
+  such as Maybeboard, is skipped. This is how Archidekt counts the deck.
+- **Moxfield** (`https://moxfield.com/decks/abc123`): commander, companion and mainboard cards are imported.
+  The sideboard is included except in Commander-style formats, where it usually holds cards you are considering.
+- **Pasted text:** cards under a `Maybeboard` or `Considering` heading, or under a `Tokens` heading, follow the checkboxes below.
+
+There are two checkboxes under the decklist box. The project remembers them.
+
+- **Include tokens** adds one copy of each token and emblem the imported cards create, using Scryfall's related-card data.
+  It also includes tokens that you added to a Moxfield deck yourself.
+- **Include maybeboard** also imports the Archidekt and Moxfield maybeboard, the Moxfield sideboard in Commander decks,
+  and maybeboard sections in pasted text.
+
+## Printing
+
+- The default template is `a4-standard-borderless-v2` with `--registration 4` and 600 DPI. You can change all three for each project.
+  You can download the matching `.studio3` cutting template from the sidebar.
+- **AI upscaling:** Real-ESRGAN (`realesr-general-x4v3`) runs on the CPU through ONNX Runtime.
+  It only processes art that is below the print DPI, which in practice means the ≈300 DPI Scryfall scans.
+  Each card takes about 5 seconds, and results are cached.
+- The app crops MPCFill bleed. It fills the transparent rounded corners on Scryfall images with the card's border colour.
+  silhouette-card-maker then generates the print bleed.
+- Double-faced cards get their back face in `double_sided/`, so the back prints behind the matching front.
+- Card back: the standard Magic back, your own uploaded image, or fronts only.
+
+## Hosting
+
+The compose file binds to `127.0.0.1` only. To host it:
+
+- Set `APP_USER` and `APP_PASSWORD` to require HTTP basic auth. Put it behind HTTPS, for example with a Caddy or Traefik reverse proxy.
+- Change the port mapping, or attach the container to your proxy's network.
+- `PORT` sets the port inside the container. `UPSCALE_THREADS` limits how many CPU cores the upscaler uses.
+- Jobs run one at a time in a single queue. Run one replica.
+
+## Layout
+
+```
+app/          FastAPI backend
+  sources.py    Scryfall, MPCFill, Archidekt and Moxfield clients (rate-limited, cached)
+  decklist.py   decklist text and deck-site parsing
+  selection.py  art options and the default-choice rules
+  pipeline.py   download → normalise → upscale → create_pdf.py
+  upscale.py    tiled Real-ESRGAN inference (ONNX Runtime)
+  templates.py  reads the .studio3 templates and layouts.json from silhouette-card-maker
+web/          static front end (no build step)
+docker/       build-time Real-ESRGAN → ONNX conversion
+```
+
+silhouette-card-maker is pinned by commit in the `Dockerfile` (`SCM_COMMIT`). To update it, change the commit and rebuild.
+
+## Credits
+
+- **[silhouette-card-maker](https://github.com/Alan-Cha/silhouette-card-maker)** by [Alan Cha](https://github.com/Alan-Cha), MIT License.
+  It does all the PDF generation: `create_pdf.py`, the card and paper layouts, registration marks and the `.studio3` cutting templates.
+  This repository does not copy its code. The Docker build clones it at a pinned commit and runs it unchanged.
+  The MPCFill download endpoint and the approach to double-sided cards follow its MTG plugin.
+- **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** by Xintao Wang et al., BSD 3-Clause License.
+  The `realesr-general-x4v3` weights are downloaded at build time. The model definition in
+  `docker/export_onnx.py` is adapted from Real-ESRGAN, and its license notice is kept there.
+- **[Scryfall](https://scryfall.com)** provides card data and official card images, and **[MPCFill](https://mpcfill.com)** provides the community art search.
+  **[Archidekt](https://archidekt.com)** and **[Moxfield](https://moxfield.com)** provide the deck imports.
+  Please respect their rate limits and terms.
+
+Magic: The Gathering and its card images are property of Wizards of the Coast.
+This is an unofficial fan project that is not approved or endorsed by Wizards of the Coast.
+Proxies are for personal, casual play. Don't sell them.
+
+## License
+
+MIT. See [LICENSE](LICENSE) and, for third-party software, [NOTICE.md](NOTICE.md).
