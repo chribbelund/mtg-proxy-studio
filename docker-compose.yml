@@ -10,16 +10,14 @@ services:
     volumes:
       - proxy-data:/data
     environment:
-      # Upscaling threads; defaults to all CPU cores.
-      # UPSCALE_THREADS: "4"
       # Set both to require a login (HTTP basic auth) when hosting.
       # APP_USER: "admin"
       # APP_PASSWORD: "change-me"
-      # Art is fetched and upscaled in the background a few seconds after each edit; "0" turns that off.
-      # PREPARE_AHEAD: "0"
-      # Cached art beyond this size is dropped at startup, least recently used first.
+      # Downloaded art beyond this size is dropped at startup, least recently used first.
       # CACHE_LIMIT_GB: "10"
       PORT: "8000"
+    # The browser does the heavy work; the server normally uses about 60 MB.
+    mem_limit: 256m
     restart: unless-stopped
 
 volumes:

@@ -6,8 +6,8 @@ MTG Proxy Studio builds on the following projects.
 
 https://github.com/Alan-Cha/silhouette-card-maker
 
-The Docker image clones this project at a pinned commit and runs it to generate PDFs. Its files are
-not modified; `app/scm_runner.py` replaces a few of its functions at run time to save time and memory.
+The Docker image clones this project at a pinned commit, and the app runs it in the browser to
+generate PDFs. Its files are not modified; `engine/scm_runner.py` replaces a few of its functions at run time to save time and memory.
 It ships the cutting templates offered for download in the app.
 
 ```
@@ -33,6 +33,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Pyodide and ONNX Runtime Web
+
+https://github.com/pyodide/pyodide (Mozilla Public License 2.0)
+https://github.com/microsoft/onnxruntime (MIT License)
+
+The Docker build downloads both, unmodified, along with the Python packages that
+silhouette-card-maker needs. Each package carries its own license inside its wheel.
 
 ## Real-ESRGAN
 

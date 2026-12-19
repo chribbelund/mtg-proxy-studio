@@ -1,7 +1,8 @@
 """Run silhouette-card-maker's create_pdf.py with less memory and less repeated work.
 
-silhouette-card-maker's files are not modified. This wrapper replaces three of its helpers
-at run time, and the printed pages stay pixel-identical:
+This runs in the browser, in Pyodide; web/layout-worker.js starts it. silhouette-card-maker's
+files are not modified. This wrapper replaces three of its helpers at run time, and the
+printed pages stay pixel-identical:
 
 * Finished pages are compressed and written to disk straight away. create_pdf.py otherwise
   holds every page uncompressed (~100 MB per A4 page at 600 DPI) until the end.
@@ -9,13 +10,12 @@ at run time, and the printed pages stay pixel-identical:
   it once too, which makes files with many sheets a lot smaller.
 * Card bleed is drawn with one paste per edge instead of one per pixel.
 
-Usage: python -m app.scm_runner <create_pdf.py arguments>
+Outside a browser it writes --output_path as usual: python scm_runner.py <create_pdf.py arguments>
 """
 import os
 import runpy
 import sys
 import tempfile
-from concurrent.futures import Future, ThreadPoolExecutor
 
 scm_dir = os.environ.get("SCM_DIR", "/opt/scm")
 sys.path.insert(0, scm_dir)
@@ -27,11 +27,7 @@ from PIL import Image  # noqa: E402
 
 args = sys.argv[1:]
 quality = int(args[args.index("--quality") + 1]) if "--quality" in args else 100
-spool = tempfile.mkdtemp(prefix="pages-", dir=os.environ.get("SCM_SPOOL_DIR"))
-# Compress a page while the next sheet is drawn: faster, for one more page in memory.
-background = os.environ.get("SCM_BACKGROUND_ENCODE") == "1"
-encoder = ThreadPoolExecutor(1)
-_pending: list[Future] = []
+spool = tempfile.mkdtemp(prefix="pages-")
 _backs: dict[int, "StoredPage"] = {}  # cards on the sheet -> finished common back page
 _drawn_back: int | None = None        # set while the current sheet's back is the common one
 
@@ -42,21 +38,40 @@ class StoredPage:
     def __init__(self, image: Image.Image, name: str):
         self.width, self.height = image.size
         self.path = os.path.join(spool, name)
-        while _pending:  # at most one page waits for the encoder, to bound memory
-            _pending.pop().result()
-        _pending.append(encoder.submit(self._write, image))
-        if not background:
-            _pending.pop().result()
-
-    def _write(self, image: Image.Image) -> None:
         (image if image.mode == "RGB" else image.convert("RGB")).save(
             self.path, "JPEG", quality=quality, subsampling=0)
         release(image)
 
     def save(self, output_path, append_images=(), resolution=72.0, **_kw) -> None:
-        while _pending:
-            _pending.pop().result()
         write_pdf(output_path, [self, *append_images], resolution)
+
+
+class BrowserFile:
+    """Passes the PDF to the page piece by piece, so it never exists in Python's memory."""
+
+    def __init__(self):
+        self._small, self._at = bytearray(), 0
+
+    def tell(self) -> int:
+        return self._at
+
+    def write(self, data: bytes) -> None:
+        self._at += len(data)
+        self._small += data
+        if len(self._small) > 1 << 20:
+            self._flush()
+
+    def _flush(self) -> None:
+        import js
+        from pyodide.ffi import to_js
+        js.pdfWrite(to_js(self._small))
+        self._small = bytearray()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self._flush()
 
 
 def write_pdf(output_path: str, pages: list[StoredPage], resolution: float) -> None:
@@ -66,7 +81,7 @@ def write_pdf(output_path: str, pages: list[StoredPage], resolution: float) -> N
     kids: list[int] = []
     next_id = 3  # 1 is the catalog, 2 the page tree
 
-    with open(output_path, "wb") as f:
+    with BrowserFile() if sys.platform == "emscripten" else open(output_path, "wb") as f:
         def obj(num: int, head: bytes, stream: bytes | None = None) -> None:
             offsets[num] = f.tell()
             f.write(b"%d 0 obj\n%s\n" % (num, head))
@@ -81,6 +96,7 @@ def write_pdf(output_path: str, pages: list[StoredPage], resolution: float) -> N
             if p.path not in images:
                 with open(p.path, "rb") as src:
                     data = src.read()
+                os.remove(p.path)
                 obj(next_id, b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceRGB "
                              b"/BitsPerComponent 8 /Filter /DCTDecode /Length %d >>"
                     % (p.width, p.height, len(data)), data)

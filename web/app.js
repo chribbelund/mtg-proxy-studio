@@ -1,9 +1,12 @@
 // Proxy Studio front end: projects, card grid, art picker, PDF jobs.
+import * as render from "./render.js";
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-const state = { meta: null, project: null, filter: "all", saveTimer: null, jobTimer: null };
+const hasGpu = render.hasGpu();
+const state = { meta: null, project: null, filter: "all", saveTimer: null, aheadTimer: null, job: null };
 
 async function api(path, opts = {}) {
   const init = { ...opts, headers: { ...(opts.headers || {}) } };
@@ -56,7 +59,6 @@ $("#newProjectTop").addEventListener("click", newProject);
 
 // ------------------------------------------------------------------ projects list
 async function showProjects() {
-  stopJobPolling();
   state.project = null;
   $("#editorView").hidden = true;
   $("#topbarProject").hidden = true;
@@ -67,7 +69,7 @@ async function showProjects() {
   $("#projectsEmpty").hidden = list.length > 0;
   $("#projectList").innerHTML = list.map((p) => {
     const fan = (p.thumbs.length ? p.thumbs : [null]).map((t, i) =>
-      t ? `<img src="${esc(thumbUrl(t))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="left:${i * 26}px;transform:rotate(${(i - 2) * 3}deg)">`
+      t ? `<img${thumbUrl(t) !== t ? ` class="bleed"` : ""} src="${esc(thumbUrl(t))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="left:${i * 26}px;transform:rotate(${(i - 2) * 3}deg)">`
         : `<span class="blank" style="left:0"></span>`).join("");
     const review = p.needs_review ? ` · <span class="warn">${plural(p.needs_review, "card")} to check</span>` : "";
     const last = p.last_pdf
@@ -125,9 +127,8 @@ async function openProject(id) {
   renderSettings();
   renderGrid();
   renderPdfs();
-  const running = await api(`/api/projects/${id}/jobs`);
-  if (running.length) pollJob(running[0].id);
-  else { $("#jobBox").hidden = true; setGenerating(false); }
+  showJob();
+  scheduleAhead();
 }
 
 function scheduleSave() {
@@ -142,6 +143,7 @@ async function saveNow() {
   try {
     const saved = await api(`/api/projects/${p.id}`, { method: "PUT", json: { name: p.name, cards: p.cards, settings: p.settings } });
     p.updated = saved.updated;
+    scheduleAhead();
     $("#saveState").textContent = "Saved";
   } catch (e) {
     $("#saveState").textContent = "Not saved";
@@ -171,10 +173,11 @@ function renderSettings() {
   $("#setRegistration").value = String(s.registration);
   $("#setPpi").value = String(s.ppi);
   $("#setUpscale").checked = !!s.upscale;
-  $("#setUpscale").disabled = !state.meta.upscaler;
-  $("#upscaleHint").textContent = state.meta.upscaler
-    ? "Real-ESRGAN runs on the CPU. Official scans (≈300 DPI) take about a second each; results are cached."
-    : "The upscaling model is not installed in this container.";
+  hasGpu.then((gpu) => {
+    $("#upscaleHint").textContent = gpu
+      ? "Real-ESRGAN runs on your graphics card, in this browser. Results are cached."
+      : "This browser has no WebGPU, so Real-ESRGAN runs on the processor, which is slow. Chrome or Edge can use your graphics card.";
+  });
   $("#setBack").value = s.back;
   $("#optTokens").checked = !!s.import_tokens;
   $("#optMaybe").checked = !!s.import_maybeboard;
@@ -183,16 +186,6 @@ function renderSettings() {
   $("#setQuality").value = s.quality;
   updateTemplateLink();
   updateBackRow();
-  updatePpiHint();
-}
-
-function updatePpiHint() {
-  const ppi = String(state.project.settings.ppi);
-  const need = state.meta.sheet_cost_mb?.[ppi];
-  const free = state.meta.memory_mb;
-  $("#ppiHint").textContent = need && free && need * 0.9 > free
-    ? `${ppi} DPI needs about ${(need / 1024).toFixed(1)} GB of memory per sheet, but Docker has ${(free / 1024).toFixed(1)} GB free. Choose a lower DPI or give Docker more memory.`
-    : "";
 }
 
 function updateBackHint() {
@@ -220,7 +213,6 @@ const bindSetting = (id, key, parse = (v) => v, evt = "change") =>
     state.project.settings[key] = parse(el.type === "checkbox" ? el.checked : el.value);
     if (key === "template") updateTemplateLink();
     if (key === "back") { updateBackRow(); updateBackHint(); }
-    if (key === "ppi") updatePpiHint();
     scheduleSave();
   });
 bindSetting("#setTemplate", "template");
@@ -237,6 +229,8 @@ bindSetting("#setQuality", "quality", (v) => Math.min(100, Math.max(50, Number(v
 $("#backFile").addEventListener("change", async (e) => {
   const file = e.target.files[0];
   if (!file) return;
+  try { (await createImageBitmap(file)).close(); }
+  catch { e.target.value = ""; return toast("That file is not an image this browser can read."); }
   const fd = new FormData();
   fd.append("file", file);
   try {
@@ -362,7 +356,7 @@ function tileHtml(c) {
   const thumb = thumbOf(art);
   const src = art ? `${art.dpi} DPI · ${esc(art.source === "official" ? art.subtitle : art.subtitle || "MPCFill")}` : "No art found";
   const img = thumb
-    ? `<img src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    ? `<span class="art-clip${art.bleed ? " bleed" : ""}"><img src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer"></span>`
     : `<span class="placeholder">${esc(c.name)}</span>`;
   return `<li class="tile" data-status="${status}" data-uid="${c.uid}">
       <button class="tile-art" type="button" data-pick="${c.uid}" aria-label="Change art for ${esc(c.name)}">
@@ -370,7 +364,7 @@ function tileHtml(c) {
       </button>
       <div class="tile-meta">
         <div class="tile-name" title="${esc(c.name)}">${esc(c.name)}</div>
-        <div class="tile-src"><span class="flag">${statusText[status]}</span><span>${src}</span></div>
+        <div class="tile-src"><span class="flag">${statusText[status]}</span><span class="from" title="${src}">${src}</span></div>
         <div class="tile-ctrl">
           <span class="qty"><button type="button" data-dec="${c.uid}" aria-label="One fewer">−</button><span data-qty></span><button type="button" data-inc="${c.uid}" aria-label="One more">+</button></span>
           <button class="remove" type="button" data-rm="${c.uid}">Remove</button>
@@ -581,55 +575,59 @@ $("#pdfList").addEventListener("click", async (e) => {
   renderPdfs();
 });
 
-function setGenerating(on) {
+// The PDF is made in this page, so a job ends when the tab closes.
+function showJob() {
+  const j = state.job;
+  const here = j && state.project?.id === j.pid;
+  const busy = j?.status === "running";
   const b = $("#generate");
-  b.dataset.busy = on ? "1" : "";
-  b.disabled = on || !state.project?.cards.length;
-  b.textContent = on ? "Generating…" : "Generate PDF";
+  b.dataset.busy = busy ? "1" : "";
+  b.disabled = busy || !state.project?.cards.length;
+  b.textContent = busy ? "Generating…" : "Generate PDF";
+  $("#jobBox").hidden = !here || j.status === "hidden";
+  if (!here) return;
+  $("#jobBox").classList.toggle("error", j.status === "error");
+  $("#jobMsg").textContent = j.message;
+  $("#jobBar").style.width = `${Math.round(j.progress * 100)}%`;
+  $("#jobLog").textContent = j.log.join("\n");
 }
 
 $("#generate").addEventListener("click", async () => {
-  await saveNow();
-  setGenerating(true);
-  try {
-    const job = await api(`/api/projects/${state.project.id}/generate`, { method: "POST" });
-    pollJob(job.id);
-  } catch (e) {
-    setGenerating(false);
-    toast(e.message);
-  }
-});
-
-function stopJobPolling() { clearTimeout(state.jobTimer); }
-
-async function pollJob(jobId) {
-  stopJobPolling();
-  setGenerating(true);
-  const box = $("#jobBox");
-  box.hidden = false;
-  box.classList.remove("error");
+  if (state.job?.status === "running") return;
   const pid = state.project.id;
-  const tick = async () => {
-    let job;
-    try { job = await api(`/api/jobs/${jobId}`); } catch { setGenerating(false); return; }
-    if (state.project?.id !== pid) return;
-    $("#jobMsg").textContent = job.status === "error" ? `${job.message}: ${job.error}` : job.message;
-    $("#jobBar").style.width = `${Math.round(job.progress * 100)}%`;
-    $("#jobLog").textContent = job.log.join("\n");
-    if (job.status === "done") {
-      setGenerating(false);
-      state.project = { ...state.project, pdfs: (await api(`/api/projects/${pid}`)).pdfs };
+  const job = state.job = { pid, status: "running", message: "Starting", progress: 0, log: [] };
+  clearTimeout(state.aheadTimer);
+  showJob();
+  try {
+    await saveNow();
+    clearTimeout(state.aheadTimer);
+    const record = await render.generate(pid, ({ message, progress, line }) => {
+      if (message) job.message = message;
+      if (progress !== undefined) job.progress = progress;
+      if (line || message) job.log.push(line || message);
+      showJob();
+    });
+    Object.assign(job, { status: "done", message: "PDF ready", progress: 1 });
+    if (state.project?.id === pid) {
+      (state.project.pdfs ||= []).push(record);
       renderPdfs();
-      toast("PDF ready");
-      setTimeout(() => (box.hidden = true), 2500);
-    } else if (job.status === "error") {
-      setGenerating(false);
-      box.classList.add("error");
-    } else {
-      state.jobTimer = setTimeout(tick, 400);
     }
-  };
-  tick();
+    toast("PDF ready");
+    setTimeout(() => { if (state.job === job) { job.status = "hidden"; showJob(); } }, 2500);
+  } catch (e) {
+    Object.assign(job, { status: "error", message: `Generation failed: ${e.message}` });
+  }
+  showJob();
+});
+window.addEventListener("beforeunload", (e) => { if (state.job?.status === "running") e.preventDefault(); });
+
+/** Once the project has been left alone for a moment, get its art ready for printing. */
+function scheduleAhead() {
+  render.stopAhead();
+  clearTimeout(state.aheadTimer);
+  const p = state.project;
+  if (!p?.cards.length || state.job?.status === "running") return;
+  state.aheadTimer = setTimeout(() => render.prepareAhead(p.id), 2500);
 }
 
 route();

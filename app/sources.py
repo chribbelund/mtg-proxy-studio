@@ -1,5 +1,7 @@
 """Card data and art sources: Scryfall (official) and MPCFill (community)."""
 import asyncio
+import base64
+import binascii
 import contextvars
 import hashlib
 import json
@@ -347,27 +349,36 @@ def _mpc_query(name: str) -> str:
     return name.lower().replace(",", "").replace("'", "").strip()
 
 
-async def download(url: str) -> bytes:
-    r = await client().get(url, headers={"Accept": "*/*"})
-    r.raise_for_status()
-    return r.content
+async def download(url: str, dest: Path) -> None:
+    async with client().stream("GET", url, headers={"Accept": "*/*"}) as r:
+        r.raise_for_status()
+        with dest.open("wb") as f:
+            async for chunk in r.aiter_bytes():
+                f.write(chunk)
 
 
-async def download_mpcfill(identifier: str) -> bytes:
-    """Full-resolution MPCFill image, via the same endpoint silhouette-card-maker uses."""
-    import base64
-    import binascii
+async def download_mpcfill(identifier: str, dest: Path) -> None:
+    """Full-resolution MPCFill image, via the same endpoint silhouette-card-maker uses.
+    It answers in base64, decoded as it arrives to keep memory use low."""
     last_err: Exception | None = None
     for attempt in range(3):
         try:
-            r = await client().get(MPCFILL_IMAGE + identifier, headers={"Accept": "*/*"})
-            r.raise_for_status()
-            return base64.b64decode(r.content, validate=True)
+            async with client().stream("GET", MPCFILL_IMAGE + identifier, headers={"Accept": "*/*"}) as r:
+                r.raise_for_status()
+                rest = b""
+                with dest.open("wb") as f:
+                    async for chunk in r.aiter_bytes():
+                        rest += chunk
+                        whole = len(rest) // 4 * 4
+                        f.write(base64.b64decode(rest[:whole], validate=True))
+                        rest = rest[whole:]
+                    f.write(base64.b64decode(rest, validate=True))
+            return
         except (httpx.HTTPError, binascii.Error) as e:
             last_err = e
             await asyncio.sleep(2 * (attempt + 1))
     # Fall back to Google Drive's direct download.
     try:
-        return await download(f"https://drive.google.com/uc?id={identifier}&export=download")
+        await download(f"https://drive.google.com/uc?id={identifier}&export=download", dest)
     except httpx.HTTPError:
-        raise RuntimeError(f"Could not download MPCFill image {identifier}: {last_err}")
+        raise RuntimeError(f"MPCFill did not deliver this image: {last_err}")

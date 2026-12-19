@@ -1,26 +1,24 @@
 import asyncio
 import base64
-import io
 import secrets
+import time
+import uuid
 from contextlib import asynccontextmanager
 
 import httpx
 from fastapi import Body, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from PIL import Image
 
-from . import decklist, pipeline, selection, sources, store, upscale
-from .config import APP_PASSWORD, APP_USER, DEFAULT_SETTINGS, SCM_DIR, WEB_DIR
-from .templates import list_templates
+from . import decklist, printing, selection, sources, store
+from .config import APP_PASSWORD, APP_USER, DEFAULT_SETTINGS, SCM_DIR, VENDOR_DIR, WEB_DIR
+from .templates import get_template, list_templates
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    await asyncio.to_thread(pipeline.prune_cache)
-    task = asyncio.create_task(pipeline.worker())
+    await asyncio.to_thread(printing.prune_cache)
     yield
-    task.cancel()
 
 
 app = FastAPI(title="MTG Proxy Studio", lifespan=lifespan)
@@ -56,9 +54,7 @@ def healthz():
 
 @app.get("/api/meta")
 def meta():
-    return {"templates": list_templates(), "defaults": DEFAULT_SETTINGS, "upscaler": upscale.available(),
-            "memory_mb": pipeline._available_mb(),
-            "sheet_cost_mb": {str(d): pipeline.sheet_cost_mb(d) for d in (300, 600, 800)}}
+    return {"templates": list_templates(), "defaults": DEFAULT_SETTINGS}
 
 
 @app.get("/api/templates/{path:path}")
@@ -218,7 +214,7 @@ def get_project(pid: str):
 
 
 @app.put("/api/projects/{pid}")
-async def update_project(pid: str, payload: dict = Body(...)):
+def update_project(pid: str, payload: dict = Body(...)):
     try:
         project = store.load(pid)
     except KeyError:
@@ -230,7 +226,6 @@ async def update_project(pid: str, payload: dict = Body(...)):
         project["settings"] = {**project["settings"],
                                **{k: v for k, v in payload["settings"].items() if k in DEFAULT_SETTINGS}}
     store.save(project)
-    pipeline.prepare_ahead(pid)
     return {"updated": project["updated"]}
 
 
@@ -248,15 +243,15 @@ def duplicate_project(pid: str):
         raise HTTPException(404, "Project not found")
 
 
+IMAGE_TYPES = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF")
+
+
 @app.post("/api/projects/{pid}/back")
 async def upload_back(pid: str, file: UploadFile = File(...)):
     data = await file.read()
-    try:
-        img = Image.open(io.BytesIO(data))
-        img.load()
-    except Exception:
-        raise HTTPException(400, "That file is not an image. Upload a PNG or JPG.")
-    img.convert("RGB").save(store.project_dir(pid) / "custom_back.png")
+    if not data.startswith(IMAGE_TYPES):
+        raise HTTPException(400, "That file is not an image. Upload a PNG, JPG or WebP.")
+    (store.project_dir(pid) / "custom_back.png").write_bytes(data)  # browsers go by content, not name
     project = store.load(pid)
     project["settings"]["back"] = "custom"
     store.save(project)
@@ -271,26 +266,54 @@ def get_back(pid: str):
     return FileResponse(f)
 
 
-@app.post("/api/projects/{pid}/generate")
-def generate(pid: str):
+@app.get("/api/projects/{pid}/plan")
+def print_plan(pid: str):
+    """What the browser has to prepare and lay out to print this project."""
     try:
-        store.load(pid)
-    except KeyError:
-        raise HTTPException(404, "Project not found")
-    return pipeline.submit(pid)
+        return printing.plan(store.load(pid))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
-@app.get("/api/jobs/{job_id}")
-def job_status(job_id: str):
-    job = pipeline.jobs.get(job_id)
-    if not job:
-        raise HTTPException(404)
-    return job
+@app.get("/api/source")
+async def source_image(id: str, url: str | None = None, drive: str | None = None):
+    try:
+        path = await printing.source_file(id, url, drive)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except RuntimeError as e:
+        raise HTTPException(502, str(e))
+    return FileResponse(path, media_type="application/octet-stream")
 
 
-@app.get("/api/projects/{pid}/jobs")
-def project_jobs(pid: str):
-    return [j for j in pipeline.jobs.values() if j["project_id"] == pid and j["status"] in ("queued", "running")]
+@app.post("/api/projects/{pid}/pdfs")
+async def add_pdf(pid: str, request: Request, template: str, registration: str, ppi: int, cards: int,
+                  upscaled: bool = False):
+    """Store a PDF the browser made. Written to disk as it arrives."""
+    store.load(pid)
+    if get_template(template) is None:
+        raise HTTPException(400, f"Unknown template {template}")
+    folder = store.project_dir(pid) / "pdfs"
+    folder.mkdir(exist_ok=True)
+    tmp = folder / f"{uuid.uuid4().hex}.tmp"
+    start = b""
+    try:
+        with tmp.open("wb") as f:
+            async for chunk in request.stream():
+                start = start or chunk[:5]
+                await asyncio.to_thread(f.write, chunk)
+        if start != b"%PDF-":
+            raise HTTPException(400, "That is not a PDF.")
+        name = f"{time.strftime('%Y%m%d-%H%M%S')}-{template}.pdf"
+        tmp.replace(folder / name)
+    finally:
+        tmp.unlink(missing_ok=True)
+    record = {"file": name, "created": time.time(), "template": template, "registration": registration, "ppi": ppi,
+              "cards": cards, "size": (folder / name).stat().st_size, "upscaled": upscaled}
+    project = store.load(pid)
+    project.setdefault("pdfs", []).append(record)
+    store.save(project)
+    return record
 
 
 @app.get("/api/projects/{pid}/pdfs/{name}")
@@ -333,4 +356,5 @@ async def not_found(_req, _exc):
     return JSONResponse({"detail": "Not found"}, status_code=404)
 
 
+app.mount("/vendor", StaticFiles(directory=VENDOR_DIR), name="vendor")
 app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")

@@ -161,7 +161,10 @@ textarea { resize: vertical; font-size: 14px; line-height: 1.4; }
   position: relative; display: block; width: 100%; aspect-ratio: 63 / 88; padding: 0; border: 0;
   border-radius: var(--radius-card); overflow: visible; cursor: pointer; background: var(--mat-deep);
 }
-.tile-art img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--radius-card); display: block;
+.tile-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Community images include a bleed margin that is trimmed for printing: hide it here too. */
+.art-clip.bleed img { transform: scale(1.088); }
+.art-clip { display: block; width: 100%; height: 100%; overflow: hidden; border-radius: var(--radius-card);
   box-shadow: 0 2px 0 rgba(0,0,0,.25), 0 10px 18px -8px rgba(0,0,0,.6); }
 .tile-art .flip {
   position: absolute; right: 8px; bottom: 8px; background: rgba(24,34,29,.8); color: #fff;
@@ -187,7 +190,8 @@ textarea { resize: vertical; font-size: 14px; line-height: 1.4; }
 .tile-meta { margin-top: 10px; color: var(--sheet); }
 .tile-name { font-weight: 600; font-size: 14px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile-src { font-size: 12px; color: rgba(243,245,241,.75); display: flex; gap: 6px; align-items: center; margin-top: 2px; }
-.tile-src .flag { color: var(--ink); background: var(--mark); border-radius: 3px; padding: 0 5px; font-weight: 600; font-size: 11px; }
+.tile-src .from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tile-src .flag { flex: none; white-space: nowrap; color: var(--ink); background: var(--mark); border-radius: 3px; padding: 0 5px; font-weight: 600; font-size: 11px; }
 .tile[data-status=manual] .tile-src .flag { color: #fff; }
 .tile-ctrl { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
 .qty { display: inline-flex; align-items: center; border: 1px solid rgba(243,245,241,.3); border-radius: 6px; overflow: hidden; }
@@ -251,6 +255,7 @@ textarea { resize: vertical; font-size: 14px; line-height: 1.4; }
   background: var(--sheet); color: var(--ink); border-radius: 8px; padding: 16px 20px;
 }
 .fan { position: relative; height: 96px; }
+.fan img.bleed { object-view-box: inset(4.05%); }
 .fan img, .fan .blank {
   position: absolute; top: 4px; height: 88px; aspect-ratio: 63/88; border-radius: 4px; object-fit: cover;
   box-shadow: 0 2px 6px rgba(0,0,0,.35); background: var(--sheet-edge);
