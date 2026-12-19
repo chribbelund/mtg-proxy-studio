@@ -96,6 +96,7 @@ textarea { resize: vertical; font-size: 14px; line-height: 1.4; }
 .block > .btn.wide { margin-top: 10px; }
 .hint { font-size: 13px; color: var(--ink-soft); margin: 8px 0 0; }
 .hint:empty { display: none; }
+.hint.warn { color: #9A3B12; }
 .small-link { display: inline-block; margin-top: 6px; font-size: 13px; color: var(--blade); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .check { display: flex; gap: 8px; align-items: center; margin-top: 14px; cursor: pointer; }

@@ -17,6 +17,7 @@ from .templates import list_templates
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    await asyncio.to_thread(pipeline.prune_cache)
     task = asyncio.create_task(pipeline.worker())
     yield
     task.cancel()
@@ -55,7 +56,9 @@ def healthz():
 
 @app.get("/api/meta")
 def meta():
-    return {"templates": list_templates(), "defaults": DEFAULT_SETTINGS, "upscaler": upscale.available()}
+    return {"templates": list_templates(), "defaults": DEFAULT_SETTINGS, "upscaler": upscale.available(),
+            "memory_mb": pipeline._available_mb(),
+            "sheet_cost_mb": {str(d): pipeline.sheet_cost_mb(d) for d in (300, 600, 800)}}
 
 
 @app.get("/api/templates/{path:path}")
@@ -150,8 +153,10 @@ async def resolve(payload: dict = Body(...)):
             merged[key] = [sf, q, p]
     if with_tokens:
         await _add_tokens(merged)
-    await sources.prints_many([_oracle(sf) for sf, _q, _p in merged.values()])
+    # A printing named by the deck needs no lookup of the others to pick its art.
+    await sources.prints_many([_oracle(sf) for sf, _q, p in merged.values() if not selection.usable_pin(p)])
     built = await asyncio.gather(*(selection.build_card(sf, q, p) for sf, q, p in merged.values()))
+    sources.prefetch_prints([c["oracle_id"] for c in built if c["oracle_id"]])
     return {"cards": list(built), "not_found": not_found, "deck_names": deck_names}
 
 
@@ -180,15 +185,16 @@ async def _add_tokens(merged: dict) -> None:
 
 
 @app.get("/api/arts")
-async def arts(oracle_id: str, faces: str, token: bool = False):
-    """All art options for one card: official printings and community uploads per face."""
-    names = [f for f in faces.split("||") if f]
-    official = await selection.official_options({"oracle_id": oracle_id})
-    community = await selection.community_options(names, token)
-    return {
-        "official": [selection.strip(o) for o in official],
-        "community": [[selection.strip(o) for o in face] for face in community],
-    }
+async def arts(oracle_id: str, faces: str, token: bool = False, source: str = ""):
+    """All art options for one card: official printings and community uploads per face.
+    `source` limits the answer to "official" or "community", so each can show when ready."""
+    out = {}
+    if source != "community":
+        out["official"] = [selection.strip(o) for o in await selection.official_options({"oracle_id": oracle_id})]
+    if source != "official":
+        community = await selection.community_options([f for f in faces.split("||") if f], token)
+        out["community"] = [[selection.strip(o) for o in face] for face in community]
+    return out
 
 
 # --------------------------------------------------------------------------- projects
@@ -212,7 +218,7 @@ def get_project(pid: str):
 
 
 @app.put("/api/projects/{pid}")
-def update_project(pid: str, payload: dict = Body(...)):
+async def update_project(pid: str, payload: dict = Body(...)):
     try:
         project = store.load(pid)
     except KeyError:
@@ -223,7 +229,9 @@ def update_project(pid: str, payload: dict = Body(...)):
     if "settings" in payload:
         project["settings"] = {**project["settings"],
                                **{k: v for k, v in payload["settings"].items() if k in DEFAULT_SETTINGS}}
-    return store.save(project)
+    store.save(project)
+    pipeline.prepare_ahead(pid)
+    return {"updated": project["updated"]}
 
 
 @app.delete("/api/projects/{pid}")

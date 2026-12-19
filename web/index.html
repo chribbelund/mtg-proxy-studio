@@ -6,7 +6,7 @@
 <title>MTG Proxy Studio</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
 <link rel="stylesheet" href="style.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231E4436'/%3E%3Cpath d='M7 7h7v3h-4v4H7zM25 25h-7v-3h4v-4h3z' fill='%23F3F5F1'/%3E%3C/svg%3E">
 </head>
@@ -79,6 +79,7 @@
           </select>
         </div>
       </div>
+      <p class="hint warn" id="ppiHint"></p>
 
       <label class="check">
         <input type="checkbox" id="setUpscale">
@@ -92,6 +93,7 @@
         <option value="custom">My own image</option>
         <option value="none">No backs (fronts only)</option>
       </select>
+      <p class="hint warn" id="backHint"></p>
       <div id="customBackRow" class="custom-back" hidden>
         <img id="customBackImg" alt="Custom card back">
         <label class="btn small">Upload image<input type="file" id="backFile" accept="image/*" hidden></label>

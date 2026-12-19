@@ -31,6 +31,12 @@ function toast(msg) {
 
 const fmtDate = (ts) => new Date(ts * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 const fmtSize = (b) => (b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.round(b / 1e3)} KB`);
+// Google Drive's thumbnail links answer with a redirect that browsers may not cache. Link to
+// its target instead, as a JPEG at about twice the size it is shown.
+function thumbUrl(url) {
+  const m = /^https:\/\/drive\.google\.com\/thumbnail\?.*\bid=([\w-]+)/.exec(url || "");
+  return m ? `https://lh3.googleusercontent.com/d/${m[1]}=w400-h400-rj` : url;
+}
 const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
 
 // ------------------------------------------------------------------ routing
@@ -61,7 +67,7 @@ async function showProjects() {
   $("#projectsEmpty").hidden = list.length > 0;
   $("#projectList").innerHTML = list.map((p) => {
     const fan = (p.thumbs.length ? p.thumbs : [null]).map((t, i) =>
-      t ? `<img src="${esc(t)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="left:${i * 26}px;transform:rotate(${(i - 2) * 3}deg)">`
+      t ? `<img src="${esc(thumbUrl(t))}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" style="left:${i * 26}px;transform:rotate(${(i - 2) * 3}deg)">`
         : `<span class="blank" style="left:0"></span>`).join("");
     const review = p.needs_review ? ` · <span class="warn">${plural(p.needs_review, "card")} to check</span>` : "";
     const last = p.last_pdf
@@ -100,9 +106,10 @@ $("#projectList").addEventListener("click", async (e) => {
 
 // ------------------------------------------------------------------ editor
 async function openProject(id) {
-  if (!state.meta) state.meta = await api("/api/meta");
+  const meta = state.meta || api("/api/meta");
   try {
     state.project = await api(`/api/projects/${id}`);
+    state.meta = await meta;
   } catch {
     toast("That project no longer exists.");
     location.hash = "#/projects";
@@ -166,7 +173,7 @@ function renderSettings() {
   $("#setUpscale").checked = !!s.upscale;
   $("#setUpscale").disabled = !state.meta.upscaler;
   $("#upscaleHint").textContent = state.meta.upscaler
-    ? "Real-ESRGAN runs on the CPU. Official scans (≈300 DPI) take a few seconds each; results are cached."
+    ? "Real-ESRGAN runs on the CPU. Official scans (≈300 DPI) take about a second each; results are cached."
     : "The upscaling model is not installed in this container.";
   $("#setBack").value = s.back;
   $("#optTokens").checked = !!s.import_tokens;
@@ -176,6 +183,21 @@ function renderSettings() {
   $("#setQuality").value = s.quality;
   updateTemplateLink();
   updateBackRow();
+  updatePpiHint();
+}
+
+function updatePpiHint() {
+  const ppi = String(state.project.settings.ppi);
+  const need = state.meta.sheet_cost_mb?.[ppi];
+  const free = state.meta.memory_mb;
+  $("#ppiHint").textContent = need && free && need * 0.9 > free
+    ? `${ppi} DPI needs about ${(need / 1024).toFixed(1)} GB of memory per sheet, but Docker has ${(free / 1024).toFixed(1)} GB free. Choose a lower DPI or give Docker more memory.`
+    : "";
+}
+
+function updateBackHint() {
+  const n = state.project.settings.back === "none" ? state.project.cards.filter((c) => c.faces.length > 1).length : 0;
+  $("#backHint").textContent = n ? `${plural(n, "double-faced card")} will print without ${n === 1 ? "its" : "their"} second face.` : "";
 }
 
 function updateTemplateLink() {
@@ -197,7 +219,8 @@ const bindSetting = (id, key, parse = (v) => v, evt = "change") =>
     const el = e.target;
     state.project.settings[key] = parse(el.type === "checkbox" ? el.checked : el.value);
     if (key === "template") updateTemplateLink();
-    if (key === "back") updateBackRow();
+    if (key === "back") { updateBackRow(); updateBackHint(); }
+    if (key === "ppi") updatePpiHint();
     scheduleSave();
   });
 bindSetting("#setTemplate", "template");
@@ -276,12 +299,17 @@ $("#addDeck").addEventListener("click", async () => {
 const search = $("#searchInput");
 const sugg = $("#suggestions");
 let suggTimer, suggIndex = -1, suggItems = [];
+const suggCache = new Map();
 search.addEventListener("input", () => {
   clearTimeout(suggTimer);
   const q = search.value.trim();
   if (q.length < 2) return closeSugg();
   suggTimer = setTimeout(async () => {
-    suggItems = await api(`/api/autocomplete?q=${encodeURIComponent(q)}`).catch(() => []);
+    const key = q.toLowerCase();
+    const items = suggCache.get(key) || await api(`/api/autocomplete?q=${encodeURIComponent(q)}`).catch(() => []);
+    if (items.length) suggCache.set(key, items);
+    if (search.value.trim() !== q) return; // typed on meanwhile
+    suggItems = items;
     suggIndex = -1;
     renderSugg();
   }, 180);
@@ -323,7 +351,45 @@ const statusText = { official: "Official", community: "Community", lowres: "Low-
 
 function thumbOf(art) {
   const f = art?.faces?.[0];
-  return f ? f.thumb || f.small || f.url : null;
+  return f ? thumbUrl(f.thumb || f.small || f.url) : null;
+}
+
+const tiles = new Map(); // uid -> { html, el }: tiles are kept and only rebuilt when they change
+
+function tileHtml(c) {
+  const status = cardStatus(c);
+  const art = c.faces[0];
+  const thumb = thumbOf(art);
+  const src = art ? `${art.dpi} DPI · ${esc(art.source === "official" ? art.subtitle : art.subtitle || "MPCFill")}` : "No art found";
+  const img = thumb
+    ? `<img src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+    : `<span class="placeholder">${esc(c.name)}</span>`;
+  return `<li class="tile" data-status="${status}" data-uid="${c.uid}">
+      <button class="tile-art" type="button" data-pick="${c.uid}" aria-label="Change art for ${esc(c.name)}">
+        ${img}${c.faces.length > 1 ? `<span class="flip">2 faces</span>` : ""}
+      </button>
+      <div class="tile-meta">
+        <div class="tile-name" title="${esc(c.name)}">${esc(c.name)}</div>
+        <div class="tile-src"><span class="flag">${statusText[status]}</span><span>${src}</span></div>
+        <div class="tile-ctrl">
+          <span class="qty"><button type="button" data-dec="${c.uid}" aria-label="One fewer">−</button><span data-qty></span><button type="button" data-inc="${c.uid}" aria-label="One more">+</button></span>
+          <button class="remove" type="button" data-rm="${c.uid}">Remove</button>
+        </div>
+      </div>
+    </li>`;
+}
+
+function tileFor(c) {
+  const html = tileHtml(c);
+  let t = tiles.get(c.uid);
+  if (t?.html !== html) {
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    t = { html, el: tpl.content.firstElementChild };
+    tiles.set(c.uid, t);
+  }
+  $("[data-qty]", t.el).textContent = c.qty;
+  return t.el;
 }
 
 function renderGrid() {
@@ -334,28 +400,15 @@ function renderGrid() {
   $("#matEmpty").hidden = cards.length > 0;
   $("#generate").disabled = !cards.length || $("#generate").dataset.busy === "1";
   const shown = state.filter === "review" ? cards.filter((c) => ["community", "lowres"].includes(cardStatus(c))) : cards;
-  $("#grid").innerHTML = shown.map((c) => {
-    const status = cardStatus(c);
-    const art = c.faces[0];
-    const thumb = thumbOf(art);
-    const src = art ? `${art.dpi} DPI · ${esc(art.source === "official" ? art.subtitle : art.subtitle || "MPCFill")}` : "No art found";
-    const img = thumb
-      ? `<img src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-      : `<span class="placeholder">${esc(c.name)}</span>`;
-    return `<li class="tile" data-status="${status}" data-uid="${c.uid}">
-      <button class="tile-art" type="button" data-pick="${c.uid}" aria-label="Change art for ${esc(c.name)}">
-        ${img}${c.faces.length > 1 ? `<span class="flip">2 faces</span>` : ""}
-      </button>
-      <div class="tile-meta">
-        <div class="tile-name" title="${esc(c.name)}">${esc(c.name)}</div>
-        <div class="tile-src"><span class="flag">${statusText[status]}</span><span>${src}</span></div>
-        <div class="tile-ctrl">
-          <span class="qty"><button type="button" data-dec="${c.uid}" aria-label="One fewer">−</button><span>${c.qty}</span><button type="button" data-inc="${c.uid}" aria-label="One more">+</button></span>
-          <button class="remove" type="button" data-rm="${c.uid}">Remove</button>
-        </div>
-      </div>
-    </li>`;
-  }).join("");
+  updateBackHint();
+  // Change only what differs, so images and keyboard focus stay put.
+  const want = shown.map(tileFor);
+  const keep = new Set(want);
+  const grid = $("#grid");
+  for (const el of [...grid.children]) if (!keep.has(el)) el.remove();
+  want.forEach((el, i) => { if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null); });
+  const uids = new Set(cards.map((c) => c.uid));
+  for (const uid of tiles.keys()) if (!uids.has(uid)) tiles.delete(uid);
 }
 
 $("#grid").addEventListener("click", (e) => {
@@ -384,17 +437,30 @@ const picker = $("#picker");
 let pick = null; // { card, data, face, shown }
 
 async function openPicker(card) {
-  pick = { card, data: null, face: 0, shownComm: 48, shownOff: 48 };
+  const mine = pick = { card, data: null, face: 0, shownComm: 48, shownOff: 48 };
   $("#pickerTitle").textContent = card.name;
   $("#pickerSub").textContent = "Official printings come from Scryfall; community art from MPCFill. DPI is measured at card size.";
   renderFaceTabs();
-  $("#pickerBody").innerHTML = `<p class="loading">Loading every printing and community version…</p>`;
+  $("#pickerBody").innerHTML = `<p class="loading">Loading every printing…</p>`;
   picker.showModal();
   try {
     const faces = card.face_names.join("||");
-    pick.data = await api(`/api/arts?oracle_id=${encodeURIComponent(card.oracle_id || "")}&faces=${encodeURIComponent(faces)}&token=${card.token ? "true" : "false"}`);
-    if (pick?.card === card) renderPicker();
+    const url = `/api/arts?oracle_id=${encodeURIComponent(card.oracle_id || "")}&faces=${encodeURIComponent(faces)}&token=${card.token ? "true" : "false"}&source=`;
+    // Official printings show as soon as they are there; community art, which is slower, follows.
+    const community = api(url + "community").catch((e) => ({ community: [], error: e.message }));
+    const { official } = await api(url + "official");
+    if (pick !== mine) return;
+    mine.data = { official, community: null };
+    renderPicker();
+    const late = await community;
+    if (pick !== mine) return;
+    mine.data.community = late.community;
+    mine.data.communityError = late.error;
+    const body = $("#pickerBody"), top = body.scrollTop;
+    renderPicker();
+    body.scrollTop = top;
   } catch (e) {
+    if (pick !== mine) return;
     $("#pickerBody").innerHTML = `<p class="loading">Could not load art: ${esc(e.message)}</p>`;
   }
 }
@@ -418,19 +484,19 @@ $("#faceTabs").addEventListener("click", (e) => {
 function recommendedId(data, face) {
   const off = data.official[0];
   if (off && off.highres) return off.id;
-  const comm = data.community[face]?.[0];
+  const comm = data.community?.[face]?.[0];
   if (comm && comm.highres) return comm.id;
   return off?.id || comm?.id;
 }
 
 function optionHtml(o, faceIdx, selectedId, recId) {
   const f = o.faces[Math.min(faceIdx, o.faces.length - 1)] || o.faces[0];
-  const thumb = f.thumb || f.small || f.url;
+  const thumb = thumbUrl(f.thumb || f.small || f.url);
   const sel = selectedId === o.id;
   const tagLine = [o.subtitle, ...(o.tags || [])].filter(Boolean).join(", ");
   return `<li><button type="button" class="opt ${o.bleed ? "bleed" : ""}" aria-pressed="${sel}" data-opt="${esc(o.id)}">
     <span class="opt-img">
-      <img src="${esc(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer">
+      <img src="${esc(thumb)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">
       <span class="dpi ${o.highres ? "hi" : ""}">${o.dpi} DPI</span>
       ${o.id === recId ? `<span class="rec">Recommended</span>` : ""}
     </span>
@@ -444,16 +510,19 @@ function renderPicker() {
   const selectedId = card.faces[face]?.id;
   const recId = recommendedId(data, face);
   const off = data.official.filter((o) => face === 0 || o.faces.length > 1);
-  const comm = data.community[face] || [];
+  const comm = data.community?.[face] || [];
+  const commNote = !data.community ? "Searching MPCFill…"
+    : data.communityError ? `Could not load community art: ${esc(data.communityError)}`
+    : comm.length ? `${plural(comm.length, "version")} from MPCFill, ${comm.filter((o) => o.highres).length} high DPI. Sorted by DPI.`
+    : "No community versions found on MPCFill.";
   const offHi = off.filter((o) => o.highres).length;
-  const commHi = comm.filter((o) => o.highres).length;
   $("#pickerBody").innerHTML = `
     <h3>Official printings</h3>
     <p class="sub">${off.length ? `${plural(off.length, "printing")}, ${offHi} with a high-res scan (≈300 DPI, upscaled with AI when printing).` : "No official image for this face."}</p>
     <ul class="options">${off.slice(0, pick.shownOff).map((o) => optionHtml(o, face, selectedId, recId)).join("")}</ul>
     ${off.length > pick.shownOff ? `<button class="btn show-more" type="button" data-more="off">Show all ${off.length}</button>` : ""}
     <h3>Community art</h3>
-    <p class="sub">${comm.length ? `${plural(comm.length, "version")} from MPCFill, ${commHi} high DPI. Sorted by DPI.` : "No community versions found on MPCFill."}</p>
+    <p class="sub">${commNote}</p>
     <ul class="options">${comm.slice(0, pick.shownComm).map((o) => optionHtml(o, 0, selectedId, recId)).join("")}</ul>
     ${comm.length > pick.shownComm ? `<button class="btn show-more" type="button" data-more="comm">Show all ${comm.length}</button>` : ""}`;
 }
@@ -475,14 +544,14 @@ $("#pickerBody").addEventListener("click", (e) => {
     card.faces = card.face_names.map((_, i) => ({ ...off, faces: [off.faces[Math.min(i, off.faces.length - 1)]], face_index: i }));
     if (card.face_names.length > 1) toast("Both faces now use this printing.");
   } else {
-    const comm = (data.community[face] || []).find((o) => o.id === id);
+    const comm = (data.community?.[face] || []).find((o) => o.id === id);
     if (!comm) return;
     card.faces[face] = comm;
   }
   card.manual = id !== recId;
   card.reason = card.faces[0]?.source === "official" ? (card.faces[0].highres ? "official" : "lowres")
     : card.faces[0]?.highres ? "community" : "lowres";
-  renderPicker();
+  $$("#pickerBody [data-opt]").forEach((x) => x.setAttribute("aria-pressed", x.dataset.opt === id));
   renderGrid();
   scheduleSave();
 });
@@ -557,7 +626,7 @@ async function pollJob(jobId) {
       setGenerating(false);
       box.classList.add("error");
     } else {
-      state.jobTimer = setTimeout(tick, 1000);
+      state.jobTimer = setTimeout(tick, 400);
     }
   };
   tick();

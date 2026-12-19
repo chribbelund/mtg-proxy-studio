@@ -41,6 +41,7 @@ ENV SCM_DIR=/opt/scm \
     MODEL_PATH=/opt/models/realesr-general-x4v3.onnx \
     DATA_DIR=/data \
     MPLBACKEND=Agg \
+    MALLOC_ARENA_MAX=2 \
     PYTHONUNBUFFERED=1
 
 WORKDIR /app

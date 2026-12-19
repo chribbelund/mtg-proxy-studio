@@ -199,16 +199,18 @@ def _official_faces(opt: dict, n_faces: int) -> list[dict]:
     return out
 
 
+def usable_pin(pinned_print: dict | None) -> bool:
+    """The decklist named an exact printing: honour it when it has a high-res scan,
+    otherwise fall back to the usual choice."""
+    pin = official_option(pinned_print) if pinned_print is not None else None
+    return bool(pin and pin["highres"])
+
+
 async def build_card(sf_card: dict, qty: int, pinned_print: dict | None = None) -> dict:
     names = face_names(sf_card)
+    if usable_pin(pinned_print):
+        return _card(sf_card, qty, names, _official_faces(official_option(pinned_print), len(names)), "pinned")
     official = await official_options(sf_card)
-    if pinned_print is not None:
-        # The decklist named an exact printing: honour it when it has a high-res scan,
-        # otherwise fall back to the usual choice.
-        pin = official_option(pinned_print)
-        if pin and pin["highres"]:
-            faces = _official_faces(pin, len(names))
-            return _card(sf_card, qty, names, faces, "pinned")
     community = [[] for _ in names]
     if not (official and official[0]["highres"]):
         community = await community_options(names, is_token(sf_card))

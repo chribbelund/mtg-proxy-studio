@@ -6,7 +6,8 @@ MTG Proxy Studio builds on the following projects.
 
 https://github.com/Alan-Cha/silhouette-card-maker
 
-The Docker image clones this project at a pinned commit and runs it unchanged to generate PDFs.
+The Docker image clones this project at a pinned commit and runs it to generate PDFs. Its files are
+not modified; `app/scm_runner.py` replaces a few of its functions at run time to save time and memory.
 It ships the cutting templates offered for download in the app.
 
 ```

@@ -16,6 +16,11 @@ APP_USER = os.environ.get("APP_USER", "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
 UPSCALE_THREADS = int(os.environ.get("UPSCALE_THREADS", "0") or 0)
 
+# Fetch and upscale a project's art in the background shortly after each edit.
+PREPARE_AHEAD = os.environ.get("PREPARE_AHEAD", "1") != "0"
+# Cached art beyond this is dropped at startup, least recently used first.
+CACHE_LIMIT_GB = float(os.environ.get("CACHE_LIMIT_GB", "10") or 10)
+
 USER_AGENT = "MTGProxyStudio/1.0"
 
 # A card counts as "high DPI" when its source image reaches this at 2.5 x 3.5 in.

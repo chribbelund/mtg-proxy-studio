@@ -53,13 +53,29 @@ There are two checkboxes under the decklist box. The project remembers them.
 
 - The default template is `a4-standard-borderless-v2` with `--registration 4` and 600 DPI. You can change all three for each project.
   You can download the matching `.studio3` cutting template from the sidebar.
-- **AI upscaling:** Real-ESRGAN (`realesr-general-x4v3`) runs on the CPU through ONNX Runtime.
+- **AI upscaling:** Real-ESRGAN (`realesr-general-x4v3`) runs on the CPU through OpenVINO.
   It only processes art that is below the print DPI, which in practice means the ≈300 DPI Scryfall scans.
   Each card takes about 5 seconds, and results are cached.
 - The app crops MPCFill bleed. It fills the transparent rounded corners on Scryfall images with the card's border colour.
   silhouette-card-maker then generates the print bleed.
 - Double-faced cards get their back face in `double_sided/`, so the back prints behind the matching front.
 - Card back: the standard Magic back, your own uploaded image, or fronts only.
+
+### Speed and memory
+
+- **Preparing ahead:** a few seconds after each edit, the app fetches and upscales the project's art in the
+  background, so "Generate PDF" mostly only has to lay out pages. Set `PREPARE_AHEAD=0` to turn that off.
+- **Cache:** downloaded and upscaled art is kept in the data volume. Above `CACHE_LIMIT_GB` (default 10), the
+  least recently used files are dropped when the app starts.
+- **PDF layout:** `app/scm_runner.py` runs silhouette-card-maker with three of its helper functions replaced
+  at run time. Finished pages go straight to disk, and a repeated card back is drawn and stored only once.
+  The printed pages are the same. An A4 deck of any length needs about 0.7 GB of memory at 600 DPI,
+  1.1 GB at 800 DPI and 0.3 GB at 300 DPI.
+
+Docker Desktop can give its VM as little as 2 GB, shared by every running container. If generation stops
+because of memory, stop other containers, choose a lower DPI, or give Docker more memory: in Docker Desktop under
+Settings > Resources, or, if that page says WSL manages it, with `[wsl2]` and `memory=6GB` in
+`%UserProfile%\.wslconfig`.
 
 ## Hosting
 
@@ -78,7 +94,7 @@ app/          FastAPI backend
   decklist.py   decklist text and deck-site parsing
   selection.py  art options and the default-choice rules
   pipeline.py   download → normalise → upscale → create_pdf.py
-  upscale.py    tiled Real-ESRGAN inference (ONNX Runtime)
+  upscale.py    tiled Real-ESRGAN inference (OpenVINO)
   templates.py  reads the .studio3 templates and layouts.json from silhouette-card-maker
 web/          static front end (no build step)
 docker/       build-time Real-ESRGAN → ONNX conversion
@@ -90,7 +106,8 @@ silhouette-card-maker is pinned by commit in the `Dockerfile` (`SCM_COMMIT`). To
 
 - **[silhouette-card-maker](https://github.com/Alan-Cha/silhouette-card-maker)** by [Alan Cha](https://github.com/Alan-Cha), MIT License.
   It does all the PDF generation: `create_pdf.py`, the card and paper layouts, registration marks and the `.studio3` cutting templates.
-  This repository does not copy its code. The Docker build clones it at a pinned commit and runs it unchanged.
+  This repository does not copy its code. The Docker build clones it at a pinned commit and leaves its files unmodified;
+  `app/scm_runner.py` replaces a few of its functions at run time to save time and memory.
   The MPCFill download endpoint and the approach to double-sided cards follow its MTG plugin.
 - **[Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN)** by Xintao Wang et al., BSD 3-Clause License.
   The `realesr-general-x4v3` weights are downloaded at build time. The model definition in

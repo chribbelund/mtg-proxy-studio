@@ -15,6 +15,10 @@ services:
       # Set both to require a login (HTTP basic auth) when hosting.
       # APP_USER: "admin"
       # APP_PASSWORD: "change-me"
+      # Art is fetched and upscaled in the background a few seconds after each edit; "0" turns that off.
+      # PREPARE_AHEAD: "0"
+      # Cached art beyond this size is dropped at startup, least recently used first.
+      # CACHE_LIMIT_GB: "10"
       PORT: "8000"
     restart: unless-stopped
 
